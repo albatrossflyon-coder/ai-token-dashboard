@@ -1,21 +1,24 @@
 # The Token-Saving Stack
 
-Three tools that work together to cut your Claude Code token usage by 60-90%.
-Install all three once. They run automatically after that.
+The tools from the [claude-token-operator-kit](https://github.com/albatrossflyon-coder/claude-token-operator-kit),
+in three groups: what compresses tool output, what reads files smartly, and what keeps the
+agent itself lean. Install commands below come from each tool's own README (checked December 2026).
 
 ---
 
 ## 1. RTK — Rust Token Killer
 
-Intercepts every Bash command before it hits your context window and compresses the output. Transparent — you run `git status`, RTK runs it and strips the noise.
+Repo: https://github.com/rtk-ai/rtk
+
+A hook that rewrites shell commands so the agent reads compressed output: up to 90% less
+command output, per its README. That's a cut in one part of input tokens, not 90% off the bill.
+Built-in tools such as Read, Grep and Glob pass through untouched unless you turn on an RTK pipeline.
 
 **Install:**
 ```bash
-# Mac/Linux
-curl -fsSL https://rtk.ai/install.sh | sh
-
-# Windows (PowerShell)
-irm https://rtk.ai/install.ps1 | iex
+brew install rtk                 # macOS / Linux
+winget install rtk-ai.rtk        # Windows
+curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/refs/heads/master/install.sh | sh
 ```
 
 **Wire into Claude Code:**
@@ -26,54 +29,46 @@ rtk init -g
 **Verify:**
 ```bash
 rtk init --show    # all items should show [ok]
-rtk gain           # shows token savings analytics
+rtk gain           # token savings so far
 ```
 
 ---
 
-## 2. jMunch Family — Smart File Reading
+## 2. jMunch family — read only what's needed
 
-Replaces Bash cat/grep/find with token-optimized readers. Each tool understands its file type and returns only what Claude needs.
+All by [jgravelle](https://github.com/jgravelle). Free for personal use; their READMEs say
+commercial use needs a paid license.
 
-| Tool | For | Token savings |
-|------|-----|--------------|
-| jCodeMunch | .py .ts .tsx .js | 50,000+ tokens per call |
-| jDocMunch | .md .mdx .rst | Sections only, not full files |
-| jDataMunch | .json .html .csv | Schema + sample, not full dump |
+| Tool | Repo | For | Install |
+|------|------|-----|---------|
+| jCodeMunch | [jcodemunch-mcp](https://github.com/jgravelle/jcodemunch-mcp) | Code: retrieves symbols, not whole files | `uv tool install jcodemunch-mcp` then `jcodemunch-mcp init` |
+| jDocMunch | [jdocmunch-mcp](https://github.com/jgravelle/jdocmunch-mcp) | Docs: one section, not the whole file | `uv tool install jdocmunch-mcp` then `jdocmunch-mcp init` |
+| jDataMunch | [jdatamunch-mcp](https://github.com/jgravelle/jdatamunch-mcp) | CSV, Excel, Parquet, JSONL: profiles and filtered rows | `claude mcp add jdatamunch -- uvx jdatamunch-mcp` |
+| jmunch-mcp | [jmunch-mcp](https://github.com/jgravelle/jmunch-mcp) | Proxy that wraps one MCP server and shrinks its big responses | `pip install jmunch-mcp` |
+| jragmunch | [jragmunch-cli](https://github.com/jgravelle/jragmunch-cli) | RAG CLI for headless `claude -p`, uses jCodeMunch retrieval | `pip install jragmunch` |
 
-**Install:**
-```bash
-# Register with Claude Code (writes to ~/.claude.json), e.g.:
-#   claude mcp add --scope user jcodemunch -- <launcher command>
-# Repos: https://github.com/jgravelle/jcodemunch-mcp
-#        https://github.com/jgravelle/jdocmunch-mcp
-#        https://github.com/jgravelle/jdatamunch-mcp
-#        https://github.com/jgravelle/jmunch-mcp
-```
-
-Run all three through **jmunch-mcp** as the single launcher; it compresses their
-responses. jDocMunch and jDataMunch start with `uvx`, so `uvx` must be on PATH.
-
-**Use in CLAUDE.md:**
-```
-## Tool Priority
-1. Code files → jCodeMunch (mcp__jcodemunch__*)
-2. Doc files → jDocMunch (mcp__jdocmunch__*)
-3. Data files → jDataMunch (mcp__jdatamunch__*)
-```
+`init` writes each client's MCP config for you (Claude Code keeps it in `~/.claude.json`).
+Each jmunch-mcp instance wraps a single upstream server, so wrap each one you want compressed.
+Anything started with `uvx` needs `uvx` on PATH.
 
 ---
 
 ## 3. fff — Fast File Finder
 
-Frecency-ranked file search (frequent + recent files first). Replaces `find` and `ls -r` with a single MCP call. Git-dirty files boosted to top.
+Repo: https://github.com/dmtrKovalenko/fff (formerly fff.nvim)
+
+Frecency-ranked file and content search with a resident index. MCP tools: `find_files`,
+`grep`, `multi_grep`.
 
 **Install:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fff.nvim/main/install-mcp.sh | sh
-# or download a release: https://github.com/dmtrKovalenko/fff.nvim/releases/latest
-# The binary is fff-mcp; register it with an absolute path:
-#   claude mcp add --scope user fff-mcp -- /absolute/path/to/fff-mcp
+curl -L https://dmtrkovalenko.dev/install-fff-mcp.sh | bash                          # Linux / macOS
+irm https://raw.githubusercontent.com/dmtrKovalenko/fff/main/install-mcp.ps1 | iex   # Windows PowerShell
+```
+
+The binary is `fff-mcp`. Register it with its absolute path so PATH doesn't matter:
+```bash
+claude mcp add --scope user fff -- /absolute/path/to/fff-mcp
 ```
 
 **Use in CLAUDE.md:**
@@ -86,9 +81,22 @@ curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fff.nvim/main/install
 
 ---
 
+## 4. Keep the agent lean
+
+| Tool | Repo | What it saves | Install |
+|------|------|---------------|---------|
+| caveman | [JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman) | Shorter answers and smaller tool output | `claude plugin marketplace add JuliusBrussee/caveman && claude plugin install caveman@caveman` |
+| ponytail | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | Shortest correct diff, less code to write and re-read | `/plugin marketplace add DietrichGebert/ponytail` then `/plugin install ponytail@ponytail` |
+| cto | [nadimtuhin/claude-token-optimizer](https://github.com/nadimtuhin/claude-token-optimizer) | Smaller CLAUDE.md, so less loads at session start | `npx -y claude-token-optimizer measure` |
+
+cto rewrites CLAUDE.md (it keeps a `.bak`), so copy yours first. Ponytail's own README says to
+install it only from DietrichGebert/ponytail.
+
+---
+
 ## Combined CLAUDE.md Block
 
-Copy this into your project's CLAUDE.md to wire all three at once:
+Copy this into your project's CLAUDE.md to wire the file tools at once:
 
 ```markdown
 ## Token-Efficient Navigation
