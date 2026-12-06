@@ -19,10 +19,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # ── Model context limits ──────────────────────────────────────────────────────
+# Keys are matched by prefix after normalising the model id (see _norm_model),
+# so dated ids like "claude-haiku-4-5-20251001" and "claude-opus-4-6[1m]" work.
+# Claude values: Anthropic model table, checked 2026-12-06.
 MODEL_LIMITS = {
-    "claude-sonnet-4-6": 200_000,
-    "claude-opus-4-6":   200_000,
+    # Claude 5 family: 1M context
+    "claude-fable-5-2":  1_000_000,
+    "claude-fable-5-1":  1_000_000,
+    "claude-fable-5":    1_000_000,
+    "claude-opus-5-5":   1_000_000,
+    "claude-opus-5":     1_000_000,
+    "claude-sonnet-5-5": 1_000_000,
+    "claude-sonnet-5":   1_000_000,
+    "claude-haiku-5-5":  1_000_000,
+    # Claude 4.x still served
+    "claude-opus-4-8":   1_000_000,
+    "claude-opus-4-7":   1_000_000,
+    "claude-opus-4-6":   1_000_000,
+    "claude-sonnet-4-6": 1_000_000,
     "claude-haiku-4-5":  200_000,
+    # Other agents' models
     "gpt-5.4":           272_000,
     "gemini-2.0-flash":  1_000_000,
     "gemini-1.5-pro":    2_000_000,
@@ -38,18 +54,101 @@ COPILOT_UTILIZATION_RE = re.compile(
 )
 
 # ── Pricing per million tokens (USD) ─────────────────────────────────────────
+# Anthropic first-party API rates, checked 2026-12-06. Update when rates change.
+# cache_creation = 5-minute cache write (1.25x input). 1-hour writes cost 2x
+# input and are priced separately when the usage record breaks them out.
+# cache_read is NOT always 0.1x input on the newest models, so it is listed.
+CLAUDE_PRICING = {
+    #                    input  output  cache_read
+    "claude-fable-5-2":  (8.00, 40.00, 0.20),
+    "claude-fable-5-1":  (10.00, 50.00, 0.25),
+    "claude-fable-5":    (10.00, 50.00, 1.00),
+    "claude-opus-5-5":   (4.00, 20.00, 0.20),
+    "claude-opus-5":     (5.00, 25.00, 0.50),
+    "claude-opus-4-8":   (5.00, 25.00, 0.50),
+    "claude-opus-4-7":   (5.00, 25.00, 0.50),
+    "claude-opus-4-6":   (5.00, 25.00, 0.50),
+    "claude-sonnet-5-5": (2.00, 10.00, 0.10),
+    "claude-sonnet-5":   (2.00, 10.00, 0.20),
+    "claude-sonnet-4-6": (3.00, 15.00, 0.30),
+    # Haiku 5.5 is tiered: these rates apply up to 100K prompt tokens,
+    # HAIKU_5_5_LONG applies above that (see claude_rates()).
+    "claude-haiku-5-5":  (0.10, 0.50, 0.01),  # cache read assumed 0.1x input
+    "claude-haiku-4-5":  (1.00, 5.00, 0.10),
+}
+HAIKU_5_5_LONG = (0.50, 2.50, 0.05)  # cache read assumed 0.1x input
+# Unknown Claude models fall back to Sonnet-tier rates so cost is never zero.
+CLAUDE_FALLBACK = "claude-sonnet-4-6"
+
 PRICING = {
-    "claude": {
-        "input":          3.00,
-        "cache_creation": 3.75,
-        "cache_read":     0.30,
-        "output":        15.00,
-    },
     "gemini": {
         "input":  0.075,
         "output": 0.30,
     },
 }
+
+
+def _norm_model(model: str) -> str:
+    """Lower-case, drop a provider prefix ("anthropic/...") and a "[1m]" tag."""
+    m = (model or "").strip().lower()
+    m = m.split("/")[-1]
+    m = re.sub(r"\[.*?\]$", "", m)
+    return m
+
+
+def _lookup(table: dict, model: str):
+    """Longest-prefix match of a normalised model id against a table's keys."""
+    m = _norm_model(model)
+    for key in sorted(table, key=len, reverse=True):
+        if m == key or m.startswith(key + "-") or m.startswith(key + "@"):
+            return table[key]
+    return None
+
+
+def context_limit_for(model: str) -> int:
+    return _lookup(MODEL_LIMITS, model) or DEFAULT_LIMIT
+
+
+def claude_rates(model: str, prompt_tokens: int = 0) -> dict:
+    """Per-million USD rates for a Claude model id (any dated/tagged form)."""
+    rates = _lookup(CLAUDE_PRICING, model)
+    if rates is None:
+        rates = CLAUDE_PRICING[CLAUDE_FALLBACK]
+    if _norm_model(model).startswith("claude-haiku-5-5") and prompt_tokens > 100_000:
+        rates = HAIKU_5_5_LONG
+    inp, out, cache_read = rates
+    return {
+        "input":             inp,
+        "cache_creation":    inp * 1.25,   # 5-minute write
+        "cache_creation_1h": inp * 2.0,    # 1-hour write
+        "cache_read":        cache_read,
+        "output":            out,
+    }
+
+
+def claude_message_cost(model: str, usage: dict) -> float:
+    """Cost in USD of one assistant message's usage record."""
+    fresh = usage.get("input_tokens", 0) or 0
+    read = usage.get("cache_read_input_tokens", 0) or 0
+    write = usage.get("cache_creation_input_tokens", 0) or 0
+    out = usage.get("output_tokens", 0) or 0
+    p = claude_rates(model, fresh + read + write)
+
+    # Newer usage records split cache writes by TTL; price each at its rate.
+    split = usage.get("cache_creation") or {}
+    w5 = split.get("ephemeral_5m_input_tokens")
+    w1h = split.get("ephemeral_1h_input_tokens")
+    if isinstance(w5, int) or isinstance(w1h, int):
+        write_cost = (w5 or 0) / 1e6 * p["cache_creation"] + (w1h or 0) / 1e6 * p["cache_creation_1h"]
+    else:
+        write_cost = write / 1e6 * p["cache_creation"]
+
+    return (
+        fresh / 1e6 * p["input"]
+        + write_cost
+        + read / 1e6 * p["cache_read"]
+        + out / 1e6 * p["output"]
+    )
 
 
 @dataclass
@@ -119,11 +218,7 @@ def parse_cc(path: Path | None = None) -> SessionData:
                     data.messages += 1
                     data.output_total += u.get("output_tokens", 0)
 
-                    p = PRICING["claude"]
-                    total_cost += (u.get("input_tokens", 0)                / 1e6) * p["input"]
-                    total_cost += (u.get("cache_creation_input_tokens", 0) / 1e6) * p["cache_creation"]
-                    total_cost += (u.get("cache_read_input_tokens", 0)     / 1e6) * p["cache_read"]
-                    total_cost += (u.get("output_tokens", 0)               / 1e6) * p["output"]
+                    total_cost += claude_message_cost(data.model, u)
 
                 if entry.get("type") in ("tool_use", "create") or (
                     isinstance(msg.get("content"), list)
@@ -143,8 +238,9 @@ def parse_cc(path: Path | None = None) -> SessionData:
     data.cache_read    = latest_usage.get("cache_read_input_tokens", 0)
     data.cache_write   = latest_usage.get("cache_creation_input_tokens", 0)
     data.cost_usd      = total_cost
+    data.extra["rates"] = claude_rates(data.model, data.input_tokens + data.cache_read + data.cache_write)
     data.total_context = data.input_tokens + data.cache_read + data.cache_write
-    data.context_limit = MODEL_LIMITS.get(data.model, DEFAULT_LIMIT)
+    data.context_limit = context_limit_for(data.model)
     data.context_pct   = min(100.0, data.total_context / data.context_limit * 100)
     return data
 
@@ -181,7 +277,7 @@ def parse_copilot(path: Path | None = None) -> SessionData:
 
     data.session_file = path.name
     latest_total_context = 0
-    latest_context_limit = MODEL_LIMITS.get(data.model, DEFAULT_LIMIT)
+    latest_context_limit = context_limit_for(data.model)
     latest_context_pct = 0.0
 
     try:
@@ -225,7 +321,7 @@ def parse_copilot(path: Path | None = None) -> SessionData:
         data.model = "gpt-5.4"
 
     data.total_context = latest_total_context
-    data.context_limit = latest_context_limit or MODEL_LIMITS.get(data.model, DEFAULT_LIMIT)
+    data.context_limit = latest_context_limit or context_limit_for(data.model)
     data.context_pct = (
         latest_context_pct
         if latest_context_pct
@@ -279,7 +375,7 @@ def parse_hermes(session_id: str | None = None) -> SessionData:
             return data
 
         data.session_file  = row["id"]
-        data.model         = row["model"] or "claude-sonnet-4-6"
+        data.model         = row["model"] or "unknown"
         data.messages      = row["message_count"] or 0
         data.tool_calls    = row["tool_call_count"] or 0
         data.input_tokens  = row["input_tokens"] or 0
@@ -292,7 +388,7 @@ def parse_hermes(session_id: str | None = None) -> SessionData:
         data.extra["title"]            = row["title"] or ""
 
         data.total_context = data.input_tokens + data.cache_read + data.cache_write
-        data.context_limit = MODEL_LIMITS.get(data.model, DEFAULT_LIMIT)
+        data.context_limit = context_limit_for(data.model)
         data.context_pct   = min(100.0, data.total_context / data.context_limit * 100)
         # output_total for velocity calc
         data.output_total  = data.output_tokens
@@ -332,7 +428,7 @@ def parse_gemini() -> SessionData:
         data.output_tokens = usage.get("candidatesTokenCount", 0)
         data.messages      = entry.get("turnCount", 0)
         data.total_context = data.input_tokens
-        data.context_limit = MODEL_LIMITS.get(data.model, 1_000_000)
+        data.context_limit = _lookup(MODEL_LIMITS, data.model) or 1_000_000
         data.context_pct   = min(100.0, data.total_context / data.context_limit * 100)
 
         p = PRICING["gemini"]
@@ -398,11 +494,7 @@ def parse_claw(path: Path | None = None) -> SessionData:
                     data.messages += 1
                     data.output_total += u.get("output_tokens", 0)
 
-                    p = PRICING["claude"]
-                    total_cost += (u.get("input_tokens", 0)                / 1e6) * p["input"]
-                    total_cost += (u.get("cache_creation_input_tokens", 0) / 1e6) * p["cache_creation"]
-                    total_cost += (u.get("cache_read_input_tokens", 0)     / 1e6) * p["cache_read"]
-                    total_cost += (u.get("output_tokens", 0)               / 1e6) * p["output"]
+                    total_cost += claude_message_cost(data.model, u)
 
                 if isinstance(msg.get("content"), list) and any(
                     c.get("type") == "tool_use" for c in msg.get("content", [])
@@ -418,8 +510,9 @@ def parse_claw(path: Path | None = None) -> SessionData:
     data.cache_read    = latest_usage.get("cache_read_input_tokens", 0)
     data.cache_write   = latest_usage.get("cache_creation_input_tokens", 0)
     data.cost_usd      = total_cost
+    data.extra["rates"] = claude_rates(data.model, data.input_tokens + data.cache_read + data.cache_write)
     data.total_context = data.input_tokens + data.cache_read + data.cache_write
-    data.context_limit = MODEL_LIMITS.get(data.model, DEFAULT_LIMIT)
+    data.context_limit = context_limit_for(data.model)
     data.context_pct   = min(100.0, data.total_context / data.context_limit * 100)
     return data
 

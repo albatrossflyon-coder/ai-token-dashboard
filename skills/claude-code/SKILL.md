@@ -9,8 +9,9 @@ Run a single token snapshot for the current Claude Code session and report back.
 
 1. Run the CLI:
 ```bash
-python "C:/Users/albat/Desktop/Universal Brain/tools/ai-token-dashboard/delivery/cli.py" --agent cc
+python "<path-to>/ai-token-dashboard/delivery/cli.py" --agent cc
 ```
+   Replace `<path-to>` with the folder you cloned ai-token-dashboard into.
 
 2. Read the output and report:
    - CONTEXT % and whether it's healthy / needs compact
