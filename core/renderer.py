@@ -18,6 +18,14 @@ RESET  = "\033[0m"
 W = 54  # inner box width
 
 
+def _rate(data, key: str) -> str:
+    """Price label for one token type, from the rates the parser used."""
+    rates = data.extra.get("rates") or {}
+    if key not in rates:
+        return ""
+    return f"@ ${rates[key]:.2f}/M"
+
+
 def _strip(s: str) -> str:
     return re.sub(r"\033\[[0-9;]*m", "", s)
 
@@ -103,22 +111,22 @@ def render(data: SessionData) -> str:
         _div(),
         _info(f"{BOLD}TOKEN BREAKDOWN{RESET}"),
         _info(
-            f"  Input (fresh):   {data.input_tokens:>10,}   {DIM}@ $3.00/M{RESET}"
+            f"  Input (fresh):   {data.input_tokens:>10,}   {DIM}{_rate(data, "input")}{RESET}"
             if detailed_breakdown_available
             else f"  Input/cache split: {DIM}not exposed by Copilot logs{RESET}"
         ),
         _info(
-            f"  Cache READ:      {data.cache_read:>10,}   {DIM}@ $0.30/M  ← cheap{RESET}"
+            f"  Cache READ:      {data.cache_read:>10,}   {DIM}{_rate(data, "cache_read")}  ← cheap{RESET}"
             if detailed_breakdown_available
             else f"  Cache READ:      {DIM}n/a{RESET}"
         ),
         _info(
-            f"  Cache CREATED:   {data.cache_write:>10,}   {DIM}@ $3.75/M{RESET}"
+            f"  Cache CREATED:   {data.cache_write:>10,}   {DIM}{_rate(data, "cache_creation")}{RESET}"
             if detailed_breakdown_available
             else f"  Cache CREATED:   {DIM}n/a{RESET}"
         ),
         _info(
-            f"  Output:          {data.output_tokens:>10,}   {DIM}@ $15.00/M{RESET}"
+            f"  Output:          {data.output_tokens:>10,}   {DIM}{_rate(data, "output")}{RESET}"
             if detailed_breakdown_available
             else f"  Output:          {DIM}n/a{RESET}"
         ),

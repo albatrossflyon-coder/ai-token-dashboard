@@ -183,7 +183,7 @@ The degradation risk gauge is a direct implementation of this research. When it 
 
 ## The $20/Month Stack This Was Built For
 
-This dashboard is part of the **claude-operator-kit** — a complete system for running professional-grade AI agent workflows on $20/month.
+This dashboard is part of the **claude-token-operator-kit** — a complete system for running professional-grade AI agent workflows on $20/month.
 
 | Tool | Cost | Purpose |
 |------|------|---------|
@@ -193,10 +193,12 @@ This dashboard is part of the **claude-operator-kit** — a complete system for 
 | jCodeMunch + jDocMunch + jDataMunch | Free | Token-efficient code/doc/data navigation |
 | jmunch-mcp | Free | MCP response compressor (88-99% reduction) |
 | RTK | Free | Shell output compressor (60-90% reduction) |
+| cto (claude-token-optimizer) | Free | Keeps CLAUDE.md lean so less loads at session start |
+| ponytail | Free | Plugin: shortest-correct-diff coding discipline (indirect savings) |
 
 **Total: $20/month.**
 
-See: [claude-operator-kit](https://github.com/albatrossflyon-coder/claude-operator-kit)
+See: [claude-token-operator-kit](https://github.com/albatrossflyon-coder/claude-token-operator-kit)
 
 ---
 
@@ -224,15 +226,31 @@ The degradation risk thresholds (message 30+, context 80%) come from Anthropic's
 
 Prices used in cost calculations (update `core/parser.py` if Anthropic changes rates):
 
-### Claude (Sonnet 4.6 / Opus 4.6)
-| Token type | Per 1M tokens |
-|-----------|--------------|
-| Input (fresh) | $3.00 |
-| Cache creation | $3.75 |
-| Cache read | $0.30 |
-| Output | $15.00 |
+### Claude
+Rates are looked up per model from the session's `model` field (longest-prefix match,
+so dated ids and `[1m]` tags work). Cache writes are 1.25x input for the 5-minute TTL
+and 2x input for the 1-hour TTL; the dashboard prices them separately when the session
+records the split.
 
-### Gemini
+| Model | Input | Output | Cache read |
+|-------|------:|-------:|-----------:|
+| Fable 5.2 | $8.00 | $40.00 | $0.20 |
+| Fable 5.1 | $10.00 | $50.00 | $0.25 |
+| Fable 5 | $10.00 | $50.00 | $1.00 |
+| Opus 5.5 | $4.00 | $20.00 | $0.20 |
+| Opus 5 / 4.8 / 4.7 / 4.6 | $5.00 | $25.00 | $0.50 |
+| Sonnet 5.5 | $2.00 | $10.00 | $0.10 |
+| Sonnet 5 | $2.00 | $10.00 | $0.20 |
+| Sonnet 4.6 | $3.00 | $15.00 | $0.30 |
+| Haiku 5.5 (prompt up to 100K) | $0.10 | $0.50 | $0.01 |
+| Haiku 5.5 (prompt over 100K) | $0.50 | $2.50 | $0.05 |
+| Haiku 4.5 | $1.00 | $5.00 | $0.10 |
+
+Prices per 1M tokens, checked December 2026. Unknown Claude models fall back to Sonnet 4.6 rates.
+Context windows: 1M for current Claude models, 200K for Haiku 4.5.
+
+### Gemini (not re-checked; verify before relying on it)
+
 | Token type | Per 1M tokens |
 |-----------|--------------|
 | Input | $0.075 |
@@ -252,4 +270,4 @@ MIT — use it, fork it, ship it.
 ---
 
 *Built by Chris Brown / Albatross AI*
-*Part of the claude-operator-kit ecosystem*
+*Part of the claude-token-operator-kit ecosystem*
